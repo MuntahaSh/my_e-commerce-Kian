@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 FROM node:22-alpine AS assets
 WORKDIR /app
 COPY package*.json ./
@@ -37,15 +39,48 @@ WORKDIR /var/www/html
 COPY --from=composer-deps /app/vendor ./vendor
 COPY . .
 COPY --from=assets /app/public/build ./public/build
-COPY docker/000-default.conf /etc/apache2/sites-available/000-default.conf
-COPY docker/entrypoint.sh /usr/local/bin/ecommerce-entrypoint
 
-RUN chmod +x /usr/local/bin/ecommerce-entrypoint \
-    && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
-    && chown -R www-data:www-data storage bootstrap/cache \
-    && sed -i 's/^Listen 80$/Listen 10000/' /etc/apache2/ports.conf \
-    && php artisan package:discover --ansi \
-    && php artisan filament:upgrade
+RUN <<'EOF'
+cat > /etc/apache2/sites-available/000-default.conf <<'APACHE'
+<VirtualHost *:10000>
+    DocumentRoot /var/www/html/public
+
+    <Directory /var/www/html/public>
+        AllowOverride All
+        Options FollowSymLinks
+        Require all granted
+    </Directory>
+
+    ErrorLog /proc/self/fd/2
+    CustomLog /proc/self/fd/1 combined
+</VirtualHost>
+APACHE
+
+cat > /usr/local/bin/ecommerce-entrypoint <<'SCRIPT'
+#!/bin/sh
+set -eu
+
+cd /var/www/html
+
+mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
+chown -R www-data:www-data storage bootstrap/cache
+
+if [ ! -L public/storage ]; then
+    php artisan storage:link --force
+fi
+
+php artisan migrate --force
+
+exec apache2-foreground
+SCRIPT
+
+chmod +x /usr/local/bin/ecommerce-entrypoint
+mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
+chown -R www-data:www-data storage bootstrap/cache
+sed -i 's/^Listen 80$/Listen 10000/' /etc/apache2/ports.conf
+php artisan package:discover --ansi
+php artisan filament:upgrade
+EOF
 
 EXPOSE 10000
 ENTRYPOINT ["/usr/local/bin/ecommerce-entrypoint"]
